@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="lv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MI-asistēta klientu pieprasījumu triāža — MVP</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel" data-presets="react">
+const { useState, useMemo } = React;
+
+
+
+// ── MI-asistēta klientu pieprasījumu triāža — strādājošs MVP ──────────────
+// Patstāvīgs demo: klasifikācija 3 kategorijās · atbildes melnraksts ·
+// cilvēka apstiprināšana (human-in-the-loop) · nestandarta -> Jira · statusu
+// saraksts. Klasifikācija MVP versijā ir noteikumu bāzes (production: LLM).
+// Nav ārēju izsaukumu — strādā jebkurā pārlūkā bez pieslēgšanās.
+
+const BRAND = "#0F5132";
+
+const SAMPLES = [
+  { id: "REQ-4821", channel: "E-pasts", text: "Labdien! Kad tiks izvests mans pasūtījums Nr. 4821? Jau pagājušas 5 darba dienas, bet konteiners nav iztukšots." },
+  { id: "REQ-4822", channel: "Forma", text: "Sveiki, kā es varu nomainīt sava konta e-pasta adresi? Vecā vairs nedarbojas." },
+  { id: "REQ-4823", channel: "E-pasts", text: "Izvešanas laikā jūsu mašīna sabojāja manu žogu. Pieprasu kompensāciju, citādi vēršos pie jurista." },
+  { id: "REQ-4824", channel: "Forma", text: "Vēlos uzzināt sava pieteikuma Nr. 2207 statusu — vai līgums jau ir apstiprināts?" },
+  { id: "REQ-4825", channel: "E-pasts", text: "Mūsu uzņēmumam vajadzīgs individuāls atkritumu apsaimniekošanas piedāvājums 40 objektiem visā Latvijā." },
+  { id: "REQ-4826", channel: "Forma", text: "Kādi ir jūsu darba laiki svētku dienās un vai tad notiek izvešana?" },
+];
+
+const CAT = {
+  "Statusa jautājums": { color: "#0369A1", bg: "#E0F2FE", drafts: true },
+  "Standarta": { color: "#0F5132", bg: "#DCFCE7", drafts: true },
+  "Nestandarta": { color: "#B45309", bg: "#FEF3C7", drafts: false },
+};
+
+const STATUS = {
+  jauns: { label: "Jauns", color: "#475569", bg: "#F1F5F9" },
+  melnraksts: { label: "Melnraksts gatavs", color: "#4338CA", bg: "#EEF2FF" },
+  nosutits: { label: "Nosūtīts klientam", color: "#15803D", bg: "#DCFCE7" },
+  jira: { label: "Nodots Jira", color: "#B45309", bg: "#FEF3C7" },
+};
+
+const SIGN = "\n\nAr cieņu,\nKlientu apkalpošanas komanda";
+
+function statusDraft(text) {
+  const m = text.match(/nr\.?\s*([0-9]{3,})/i) || text.match(/\b([0-9]{4,})\b/);
+  const num = m ? (m[1] || m[0]) : null;
+  return (
+    "Labdien!\n\nPaldies par ziņu. Esam saņēmuši Jūsu pieprasījumu" +
+    (num ? ` saistībā ar Nr. ${num}` : "") +
+    " un pašlaik pārbaudām tā statusu. Atgriezīsimies pie Jums tuvākajā laikā ar precīzu informāciju.\n\nJa nepieciešams ātrāk, lūdzu, atbildiet uz šo vēstuli." +
+    SIGN
+  );
+}
+
+function standardDraft(text) {
+  const t = text.toLowerCase();
+  if (/e-?past|kont|parol|adres|profil/.test(t)) {
+    return "Labdien!\n\nPaldies par jautājumu. Konta datus (t. sk. e-pasta adresi) var mainīt sadaļā “Mans konts” → “Profils”. Ja piekļuve kontam vairs nedarbojas, atbildiet uz šo vēstuli, un mēs palīdzēsim to atjaunot." + SIGN;
+  }
+  if (/darba laik|sv[eē]tk|br[iī]vdien|atv[eē]rt|gr[aā]fik/.test(t)) {
+    return "Labdien!\n\nPaldies par jautājumu. Mūsu darba laiks ir darbdienās plkst. 8.00–17.00. Svētku dienās izvešana notiek pēc atsevišķa grafika, par ko savlaicīgi informējam mājaslapā." + SIGN;
+  }
+  return "Labdien!\n\nPaldies par Jūsu jautājumu. Esam to saņēmuši un labprāt palīdzēsim. Ja ir papildu detaļas, lūdzu, atbildiet uz šo vēstuli, un sniegsim precīzu atbildi pēc iespējas ātrāk." + SIGN;
+}
+
+function altStatusDraft(text) {
+  const m = text.match(/nr\.?\s*([0-9]{3,})/i) || text.match(/\b([0-9]{4,})\b/);
+  const num = m ? (m[1] || m[0]) : null;
+  return "Labdien!\n\nLiels paldies, ka sazinājāties. Jūsu pieprasījums" + (num ? ` (Nr. ${num})` : "") + " ir reģistrēts, un mūsu komanda to pašlaik pārbauda. Tiklīdz būs precīza informācija par statusu, mēs ar Jums sazināsimies.\n\nJa ir papildu jautājumi, droši rakstiet." + SIGN;
+}
+
+function altStandardDraft(text) {
+  const t = text.toLowerCase();
+  if (/e-?past|kont|parol|adres|profil/.test(t)) {
+    return "Labdien!\n\nPaldies par jautājumu. Lai nomainītu konta e-pasta adresi, ielogojieties un atveriet konta iestatījumus. Ja piekļuve kontam vairs nedarbojas, atbildiet uz šo vēstuli — palīdzēsim to atjaunot manuāli." + SIGN;
+  }
+  if (/darba laik|sv[eē]tk|br[iī]vdien|atv[eē]rt|gr[aā]fik/.test(t)) {
+    return "Labdien!\n\nPaldies par jautājumu. Strādājam darbdienās plkst. 8.00–17.00. Svētku dienās izvešanas grafiks var atšķirties — aktuālo informāciju publicējam mājaslapā un savlaicīgi paziņojam klientiem." + SIGN;
+  }
+  return "Labdien!\n\nPaldies, ka sazinājāties. Jūsu jautājums ir saņemts. Atbildēsim pēc iespējas ātrāk; ja varat, lūdzu, sniedziet papildu detaļas, lai atbilde būtu precīzāka." + SIGN;
+}
+
+function draftFor(cat, text, variant) {
+  if (cat === "Statusa jautājums") return variant ? altStatusDraft(text) : statusDraft(text);
+  return variant ? altStandardDraft(text) : standardDraft(text);
+}
+
+const NONSTD = ["kompens", "jurist", "advok", "tiesā", "tiesved", "sūdz", "sudz", "sabojā", "bojā", "atlīdz", "atlidz", "individuāl", "individual", "korporat", "objekt", "piedāvājum", "sadarbīb", "sadarbib"];
+const STAT = ["status", "kad tiks", "kad būs", "kad bus", "pasūtīj", "pasutij", "pieteikum", "izsekoj", "kavē", "kave", "cik ilgi", "vai jau", "numur", "nr."];
+
+function classifyRequest(text) {
+  const t = text.toLowerCase();
+  const has = (arr) => arr.some((w) => t.includes(w));
+  if (has(NONSTD)) {
+    return { kategorija: "Nestandarta", prioritate: "Augsta", pamatojums: "Saturā ir sūdzība, juridisks aspekts vai individuāls darījums — vajadzīgs cilvēka lēmums.", melnraksts: "" };
+  }
+  if (has(STAT)) {
+    return { kategorija: "Statusa jautājums", prioritate: "Vidēja", pamatojums: "Pieprasījumā ir jautājums par esoša pasūtījuma vai pieteikuma statusu.", melnraksts: statusDraft(text) };
+  }
+  return { kategorija: "Standarta", prioritate: "Zema", pamatojums: "Tipisks, atkārtojams jautājums ar standarta atbildi.", melnraksts: standardDraft(text) };
+}
+
+function now() {
+  return new Date().toLocaleTimeString("lv-LV", { hour: "2-digit", minute: "2-digit" });
+}
+
+const INBOX_POOL = [
+  "Sveiki! Kā pieteikties papildu konteinera izvešanai?",
+  "Vēlos sūdzēties — atkritumi netika izvesti jau otro nedēļu pēc kārtas!",
+  "Mans pieteikums Nr. 5310 jau nedēļu nav apstrādāts, kāds ir statuss?",
+  "Gribu pārtraukt sadarbību un saņemt atlikušās naudas atmaksu.",
+  "Kā es varu lejupielādēt rēķinus par pagājušo gadu?",
+  "Jūsu darbinieks bija rupjš pa telefonu, vēlos iesniegt oficiālu sūdzību.",
+  "Vai pakalpojums ir pieejams arī Jūrmalā?",
+  "Kad saņemšu apstiprinājumu par savu reģistrāciju Nr. 7781?",
+  "Mums vajadzīgs piedāvājums lielam pasākumam ar 200 apmeklētājiem.",
+  "Lūdzu, atsūtiet rēķina kopiju uz manu e-pastu.",
+  "Cikos rīt brauks izvešanas mašīna manā rajonā?",
+];
+
+function nextId(list) {
+  const nums = list.map((i) => parseInt(String(i.id).replace("REQ-", ""), 10)).filter((n) => !isNaN(n));
+  return "REQ-" + ((nums.length ? Math.max(...nums) : 4820) + 1);
+}
+
+function TriageMVP() {
+  const [items, setItems] = useState(
+    SAMPLES.map((s) => ({ ...s, status: "jauns", result: null, draft: "", jiraKey: null, variant: 0, loading: false, time: null }))
+  );
+  const [selectedId, setSelectedId] = useState(SAMPLES[0].id);
+  const [bulk, setBulk] = useState(false);
+  const [newText, setNewText] = useState("");
+
+  const selected = items.find((i) => i.id === selectedId);
+
+  const counts = useMemo(() => ({
+    queue: items.filter((i) => i.status === "jauns").length,
+    drafts: items.filter((i) => i.status === "melnraksts").length,
+    sent: items.filter((i) => i.status === "nosutits").length,
+    jira: items.filter((i) => i.status === "jira").length,
+  }), [items]);
+
+  function patch(id, p) {
+    setItems((prev) => prev.map((i) => (i.id === id ? { ...i, ...p } : i)));
+  }
+
+  function classify(id) {
+    const item = items.find((i) => i.id === id);
+    if (!item) return;
+    patch(id, { loading: true });
+    setTimeout(() => {
+      const r = classifyRequest(item.text);
+      if (CAT[r.kategorija].drafts) {
+        patch(id, { result: r, variant: 0, draft: draftFor(r.kategorija, item.text, 0), status: "melnraksts", loading: false, time: now() });
+      } else {
+        const key = "SUP-" + (1000 + Math.floor(Math.random() * 9000));
+        patch(id, { result: r, jiraKey: key, status: "jira", loading: false, time: now() });
+      }
+    }, 450);
+  }
+
+  function classifyAll() {
+    setBulk(true);
+    items.filter((x) => x.status === "jauns").forEach((i) => classify(i.id));
+    setTimeout(() => setBulk(false), 700);
+  }
+
+  function regenerate(id) {
+    const item = items.find((i) => i.id === id);
+    if (!item || !item.result || !CAT[item.result.kategorija].drafts) return;
+    const nv = item.variant ? 0 : 1;
+    patch(id, { variant: nv, draft: draftFor(item.result.kategorija, item.text, nv) });
+  }
+
+  function generateIncoming() {
+    setItems((prev) => {
+      const text = INBOX_POOL[Math.floor(Math.random() * INBOX_POOL.length)];
+      const channel = Math.random() < 0.5 ? "E-pasts" : "Forma";
+      const item = { id: nextId(prev), channel, text, status: "jauns", result: null, draft: "", jiraKey: null, variant: 0, loading: false, time: now() };
+      return [item, ...prev];
+    });
+  }
+
+  function addRequest() {
+    const t = newText.trim();
+    if (!t) return;
+    const id = nextId(items);
+    setItems((prev) => [
+      ...prev,
+      { id, channel: "Forma", text: t, status: "jauns", result: null, draft: "", jiraKey: null, variant: 0, loading: false, time: null },
+    ]);
+    setNewText("");
+    setSelectedId(id);
+  }
+
+  return (
+    <div className="min-h-screen w-full bg-slate-100 text-slate-800" style={{ fontFamily: "system-ui, -apple-system, Segoe UI, Roboto, sans-serif" }}>
+      <header style={{ backgroundColor: BRAND }} className="text-white">
+        <div className="max-w-6xl mx-auto px-5 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div>
+            <h1 className="text-lg font-semibold leading-tight">MI-asistēta klientu pieprasījumu triāža</h1>
+            <p className="text-emerald-100 text-xs mt-0.5" style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" }}>
+              anonimizēti paraugi
+            </p>
+          </div>
+          <div className="flex flex-col sm:items-end gap-2">
+            <button
+              onClick={generateIncoming}
+              style={{ backgroundColor: "#fff", color: BRAND }}
+              className="text-sm font-semibold px-4 py-2 rounded-md shadow-sm hover:opacity-90 self-start sm:self-auto"
+            >
+              + Ģenerēt ienākošās ziņas
+            </button>
+            <div className="flex gap-2 text-center">
+              {[["Rindā", counts.queue], ["Melnraksti", counts.drafts], ["Nosūtīti", counts.sent], ["Jira", counts.jira]].map(([k, v]) => (
+                <div key={k} className="bg-white/10 rounded-md px-3 py-1.5 min-w-[64px]">
+                  <div className="text-xl font-bold leading-none">{v}</div>
+                  <div className="text-[10px] uppercase tracking-wide text-emerald-100 mt-1">{k}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-6xl mx-auto px-5 py-5 grid grid-cols-1 lg:grid-cols-5 gap-5">
+        <section className="lg:col-span-2 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-slate-600 uppercase tracking-wide">Ienākošā rinda</h2>
+            <button
+              onClick={classifyAll}
+              disabled={bulk || counts.queue === 0}
+              style={{ backgroundColor: counts.queue === 0 || bulk ? "#94A3B8" : BRAND }}
+              className="text-white text-xs font-medium px-3 py-1.5 rounded-md disabled:cursor-not-allowed"
+            >
+              {bulk ? "Apstrādā…" : "Klasificēt visus"}
+            </button>
+          </div>
+
+          <div className="space-y-2">
+            {items.map((i) => {
+              const st = STATUS[i.status];
+              const active = i.id === selectedId;
+              return (
+                <button
+                  key={i.id}
+                  onClick={() => setSelectedId(i.id)}
+                  className={`w-full text-left bg-white rounded-lg border p-3 transition ${active ? "border-emerald-600 ring-1 ring-emerald-600" : "border-slate-200 hover:border-slate-300"}`}
+                >
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-xs font-semibold" style={{ fontFamily: "ui-monospace, monospace", color: BRAND }}>{i.id}</span>
+                    <span className="text-[10px] px-2 py-0.5 rounded-full font-medium" style={{ color: st.color, backgroundColor: st.bg }}>{st.label}</span>
+                  </div>
+                  <p className="text-sm text-slate-600 line-clamp-2">{i.text}</p>
+                  <div className="flex items-center gap-2 mt-1.5">
+                    <span className="text-[10px] text-slate-400">{i.channel}</span>
+                    {i.result && (
+                      <span className="text-[10px] px-2 py-0.5 rounded font-medium" style={{ color: CAT[i.result.kategorija]?.color, backgroundColor: CAT[i.result.kategorija]?.bg }}>
+                        {i.result.kategorija}
+                      </span>
+                    )}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="bg-white rounded-lg border border-slate-200 p-3">
+            <label className="text-xs font-medium text-slate-500">Pievienot pieprasījumu (tests)</label>
+            <textarea
+              value={newText}
+              onChange={(e) => setNewText(e.target.value)}
+              rows={2}
+              placeholder="Ielīmē klienta jautājumu…"
+              className="mt-1 w-full text-sm border border-slate-200 rounded-md p-2 focus:outline-none focus:border-emerald-600"
+            />
+            <button onClick={addRequest} className="mt-2 text-xs font-medium text-emerald-800 hover:underline">+ Pievienot rindā</button>
+          </div>
+        </section>
+
+        <section className="lg:col-span-3">
+          {!selected ? (
+            <div className="bg-white rounded-lg border border-slate-200 p-8 text-center text-slate-400">Izvēlies pieprasījumu no rindas.</div>
+          ) : (
+            <div className="bg-white rounded-lg border border-slate-200 overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+                <span className="text-sm font-semibold" style={{ fontFamily: "ui-monospace, monospace", color: BRAND }}>{selected.id}</span>
+                <span className="text-xs text-slate-400">{selected.channel}{selected.time ? ` · ${selected.time}` : ""}</span>
+              </div>
+
+              <div className="p-4 space-y-4">
+                <div>
+                  <div className="text-[11px] uppercase tracking-wide text-slate-400 mb-1">Klienta pieprasījums</div>
+                  <p className="text-sm text-slate-700 bg-slate-50 rounded-md p-3 border border-slate-100">{selected.text}</p>
+                </div>
+
+                {selected.status === "jauns" && (
+                  <button
+                    onClick={() => classify(selected.id)}
+                    disabled={selected.loading}
+                    style={{ backgroundColor: selected.loading ? "#94A3B8" : BRAND }}
+                    className="text-white text-sm font-medium px-4 py-2 rounded-md"
+                  >
+                    {selected.loading ? "Klasificē…" : "Klasificēt"}
+                  </button>
+                )}
+
+                {selected.result && (
+                  <>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="rounded-md p-3" style={{ backgroundColor: CAT[selected.result.kategorija]?.bg }}>
+                        <div className="text-[11px] uppercase tracking-wide opacity-70">Kategorija</div>
+                        <div className="text-sm font-semibold" style={{ color: CAT[selected.result.kategorija]?.color }}>{selected.result.kategorija}</div>
+                      </div>
+                      <div className="rounded-md p-3 bg-slate-50 border border-slate-100">
+                        <div className="text-[11px] uppercase tracking-wide text-slate-400">Ieteicamā prioritāte</div>
+                        <div className="text-sm font-semibold text-slate-700">{selected.result.prioritate}</div>
+                      </div>
+                    </div>
+                    <p className="text-xs text-slate-500 italic">Pamatojums: {selected.result.pamatojums}</p>
+
+                    {CAT[selected.result.kategorija]?.drafts ? (
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <div className="text-[11px] uppercase tracking-wide text-slate-400">Atbildes melnraksts — pārbaudi un labo</div>
+                          <span className="text-[10px] px-2 py-0.5 rounded-full font-medium" style={{ color: "#4338CA", backgroundColor: "#EEF2FF" }}>Gaida cilvēka apstiprinājumu</span>
+                        </div>
+                        <textarea
+                          value={selected.draft}
+                          disabled={selected.status === "nosutits"}
+                          onChange={(e) => patch(selected.id, { draft: e.target.value })}
+                          rows={8}
+                          className="w-full text-sm border border-slate-200 rounded-md p-3 focus:outline-none focus:border-emerald-600 disabled:bg-slate-50 disabled:text-slate-500"
+                        />
+                        {selected.status === "nosutits" ? (
+                          <div className="mt-2 flex items-center gap-2 text-sm font-medium" style={{ color: "#15803D" }}>
+                            ✓ Atbilde apstiprināta un nosūtīta klientam.
+                          </div>
+                        ) : (
+                          <div className="mt-2 flex gap-2">
+                            <button
+                              onClick={() => patch(selected.id, { status: "nosutits", time: now() })}
+                              style={{ backgroundColor: BRAND }}
+                              className="text-white text-sm font-medium px-4 py-2 rounded-md"
+                            >
+                              Apstiprināt un nosūtīt
+                            </button>
+                            <button
+                              onClick={() => regenerate(selected.id)}
+                              className="text-sm font-medium text-slate-600 px-4 py-2 rounded-md border border-slate-200 hover:bg-slate-50"
+                            >
+                              Pārģenerēt
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="rounded-md p-4 border" style={{ backgroundColor: "#FFFBEB", borderColor: "#FDE68A" }}>
+                        <div className="flex items-center justify-between">
+                          <div className="text-sm font-semibold" style={{ color: "#B45309" }}>Nodots cilvēkam kā Jira uzdevums</div>
+                          <span className="text-xs font-mono px-2 py-0.5 rounded bg-white border" style={{ color: "#B45309", borderColor: "#FDE68A" }}>{selected.jiraKey}</span>
+                        </div>
+                        <p className="text-xs text-amber-800/80 mt-1">Nestandarta gadījumus MVP neatbild automātiski. Speciālists apstrādā uzdevumu Jira; melnraksts netiek ģenerēts.</p>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
+          <p className="text-[11px] text-slate-400 mt-3 leading-relaxed">
+            Cilvēks vienmēr pārbauda pirms nosūtīšanas (human-in-the-loop). Dati ir anonimizēti paraugi; sūtīšana un Jira ir simulēti. Klasifikācija MVP versijā ir noteikumu bāzes (production: LLM).
+          </p>
+        </section>
+      </main>
+    </div>
+  );
+}
+
+
+ReactDOM.createRoot(document.getElementById("root")).render(<TriageMVP />);
+</script>
+</body>
+</html>
